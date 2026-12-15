@@ -93,7 +93,7 @@ Entered with `#` when disarmed. The command table (`cliComm.ino`):
 | Command | Description |
 |---------|-------------|
 | `help` | List commands |
-| `status` | Armed state, loop Hz, CPU load % |
+| `status` | Armed state, loop Hz, CPU load %, active controller, tilt and arm gate, attitude start |
 | `version` | Firmware build provenance (git SHA + dirty, branch, UTC, board) |
 | `set [name [value]]` | List all params, or read/write one (range-clamped) |
 | `diff [all]` | `diff`: params changed from defaults; `diff all`: every param |
@@ -147,6 +147,7 @@ dual-bank, D-cache sync). This is **not** a filesystem — there is no LittleFS,
 | Limits | `i_limit`, `maxRoll`, `maxPitch`, `maxYaw` |
 | Throttle | `thr_mid`, `thr_expo`, `throttle_limit` |
 | Mixer | `yaw_motors_reversed`, `motor_idle` |
+| RC | `yaw_control_reversed` (yaw stick sense; `1` for a transmitter set up for Betaflight; save + reboot) |
 | Board | `align_board_roll`, `align_board_pitch`, `align_board_yaw` |
 | Filters | `B_madgwick`, `B_accel`, `B_gyro`, `B_mag` |
 | IMU Cal | `AccErrorX`, `AccErrorY`, `AccErrorZ` |
@@ -178,6 +179,11 @@ These touch the command/arming/calibration path, not the PID math:
 - **Arm-ready latch** — arming is refused until the arm switch has been seen OFF on a valid
   link (Betaflight `ARMING_DISABLED_ARM_SWITCH`); a board powered up with the switch ON will
   not auto-arm.
+- **Arm tilt gate** — arming is refused above 25° of estimated tilt (as Betaflight's
+  `isUpright()`). It never disarms.
+- **Attitude start from gravity** — when the boot gyro calibration completes, the attitude
+  estimate starts from the accelerometer instead of assuming the craft is level. `status`
+  shows `init: ACCEL-SEEDED`.
 - **Non-blocking gyro calibration** — replaces the blocking 12000-sample
   `calculate_IMU_error()`. Accel level calibration (`cal`) is persisted; gyro bias is measured
   by a wait-for-still routine at boot and re-measured at first arm. Arming is gated on gyro
@@ -214,7 +220,8 @@ The flight control law is identical to SCHED / BETA 1.3:
 Aux1 2000.
 
 **Arming**: CH5 HIGH (>1500) **and** throttle below 1050 **and** the arm-ready latch is set
-(arm switch was seen OFF on a valid link) **and** gyro calibration has completed.
+(arm switch was seen OFF on a valid link) **and** gyro calibration has completed
+**and** the estimated tilt is within 25° of level.
 
 ## File Structure
 

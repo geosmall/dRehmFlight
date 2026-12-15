@@ -30,6 +30,9 @@
  * If your radio uses a different channel order, re-assign the inputs in
  * updateRadioChannels() below to match these assumed mappings.
  *
+ * Yaw runs opposite to roll (high = left), and opposite to Betaflight, which negates the yaw
+ * channel. For a transmitter set up for Betaflight, set yaw_control_reversed = 1.
+ *
  * For IBus (FlySky): endpoint config required to push failsafe value
  * below 885 us threshold for Layer 3 detection.
  */

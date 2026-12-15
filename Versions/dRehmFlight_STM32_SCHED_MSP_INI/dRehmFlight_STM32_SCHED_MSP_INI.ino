@@ -211,6 +211,10 @@ float GyroErrorZ = 0.0;
 bool gyroCalibrated = false;
 bool firstArmCalDone = false;
 
+//True once the attitude estimate has been started from measured gravity (seedAttitudeFromAccel).
+//False means it still runs from the reset-time level assumption. Shown by 'status'. Not persisted.
+bool attitudeSeeded = false;
+
 //Board alignment parameters (Betaflight 3-2-1 Euler, FLU vehicle frame, degrees).
 //Defaults 0/0/0 = FC mounted flat with arrow forward. Combined at setup() with
 //the per-target chip-to-board alignment (BoardConfig::imu.alignment) into
@@ -243,9 +247,18 @@ float motor_idle = 0.06f;         //Armed idle floor (fraction): keeps motors id
 
 //Mixer yaw sign — closes the GyroZ yaw-rate feedback loop in controlANGLE(). MUST match the motors'
 //physical spin direction, or the yaw loop becomes positive feedback (yaw runaway in flight). Confirmed
-//1 for the Air75 in flight. NOT a fix for a reversed yaw STICK — for that, reverse the yaw command at
-//the input (e.g. reverse CH4 on the TX), never this sign. Used as a toggle (>0.5).
+//1 for the Air75 in flight. NOT a fix for a reversed yaw STICK — for that, use yaw_control_reversed
+//below, never this sign. Used as a toggle (>0.5).
 float yaw_motors_reversed = 1.0f;
+
+//Yaw stick sense (Betaflight yaw_control_reversed, rc.c): which way the craft yaws for a given yaw
+//stick. Separate from yaw_motors_reversed: it multiplies the commanded rate only (getDesState()), so
+//it cannot change loop polarity. Betaflight negates the yaw channel even with its setting OFF; this
+//firmware at 0 does not, so a transmitter set up for Betaflight needs 1 here.
+//Latched into yaw_control_sign at setup(): 'set' works while armed, and a flip in flight would step
+//the yaw command.
+float yaw_control_reversed = 0.0f;   //0 = CH4 high is nose left, 1 = reversed
+float yaw_control_sign = 1.0f;       //boot-latched: -1.0 when reversed, else +1.0. Not a param.
 
 // Motor output reordering (Betaflight motor_output_reordering): maps mixer output i ->
 // physical motor index motor_reorder[i], applied at the SetMotor dispatch. Default identity
@@ -469,6 +482,9 @@ void setup() {
   // 'set controller' at runtime only changes the param, never the running structure.
   useCascade = (controller_select > 0.5f);
 
+  // Yaw stick sense, latched for the same reason (see yaw_control_reversed).
+  yaw_control_sign = (yaw_control_reversed > 0.5f) ? -1.0f : 1.0f;
+
   // Build the sensor->vehicle alignment matrix AFTER loadConfig() so any INI-provided
   // board_align_* values (Betaflight align_board_*) are applied first. Composed in the
   // library so the multiply order lives in one unit-tested place:
@@ -575,6 +591,17 @@ void controlMixer() {
  
 }
 
+//Arm tilt gate (as Betaflight's isUpright()): arming is refused while the estimated tilt exceeds
+//ARM_TILT_MAX_DEG. It only blocks the change from disarmed to armed; it never disarms.
+#define ARM_TILT_MAX_DEG 25.0f
+
+bool isUpright() {
+  //One cone about straight up: cos(tilt) = cos(roll)*cos(pitch). A per-axis |roll|<25 && |pitch|<25
+  //box would admit a 34 deg combined tilt at its corner.
+  const float DEG2RAD = 0.017453292f;
+  return cosf(roll_IMU * DEG2RAD) * cosf(pitch_IMU * DEG2RAD) > cosf(ARM_TILT_MAX_DEG * DEG2RAD);
+}
+
 void armedStatus() {
   //DESCRIPTION: Check if the throttle cut is off and the throttle input is low to prepare for flight.
   // Arm-ready latch (Betaflight ARMING_DISABLED_ARM_SWITCH): require the arm switch to be
@@ -588,7 +615,7 @@ void armedStatus() {
       gyroCalibrated = false;
       firstArmCalDone = true;
     }
-    if (gyroCalibrated) {          //only arm once the wait-for-still gyro cal has landed
+    if (gyroCalibrated && isUpright()) {  //only arm once the wait-for-still gyro cal has landed, and upright
       armedFly = true;
     }
   }
@@ -792,6 +819,44 @@ void updateGyroCal(float gx, float gy, float gz) {
     gyroCalibrated = true;
   }
   n = 0; sx = sy = sz = sx2 = sy2 = sz2 = 0;  //reset the window (restart if it was not still)
+}
+
+//Start the attitude estimate from measured gravity. The quaternion is level at reset and Madgwick
+//corrects a wrong start at only a few deg/s, so a craft powered up inverted could otherwise arm on an
+//estimate about 180 deg out and command full opposing correction at take-off.
+//Called once per power cycle from taskFlight(), when the wait-for-still gyro cal completes: the craft
+//is known to be still, and always disarmed (armedStatus() needs the cal).
+//The arguments are the accelerometer in the frame Madgwick() is given, (-AccX, AccY, AccZ), not the
+//getIMUdata() globals. A wrong sign would seed a mirrored attitude that reads as a plausible tilt.
+//Returns false, leaving the level assumption, when the reading is not gravity; the next cal retries.
+bool seedAttitudeFromAccel(float ax, float ay, float az) {
+  //Reject anything that is not ~1 g. The gyro stillness test (2.9 deg/s std-dev, Betaflight's
+  //threshold) can be passed transiently by a craft in translation, and a seed taken from a
+  //non-gravity vector would be worse than the level assumption it replaces.
+  const float a2 = ax*ax + ay*ay + az*az;
+  if (a2 < 0.49f || a2 > 1.69f) return false;      //outside 0.7 g .. 1.3 g
+  const float recipNorm = 1.0f / sqrtf(a2);        //plain sqrtf, not invSqrt: runs twice per boot
+  ax *= recipNorm; ay *= recipNorm; az *= recipNorm;
+
+  //Shortest-arc quaternion taking the measured body gravity direction onto earth +Z — the
+  //unique zero-yaw q whose Madgwick gravity estimate
+  //  v(q) = ( 2(q1q3 - q0q2), 2(q0q1 + q2q3), q0^2 - q1^2 - q2^2 + q3^2 )
+  //equals the measurement. Substituting the assignments below reproduces (ax, ay, az) exactly,
+  //so the seed is a fixed point of the filter's correction term: the estimate reads truth on
+  //the first sample after seeding and has nothing left to converge.
+  //Single sample, not a window average: the accel is already LP-filtered (B_accel at 2 kHz,
+  //~3.6 ms time constant), leaving well under a degree of noise — irrelevant against a 25 deg
+  //arm gate, and the filter refines it from here anyway.
+  const float s = sqrtf(2.0f * (1.0f + az));
+  if (s < 1.0e-3f) {          //az ~ -1: fully inverted, rotation axis undefined — pick roll 180
+    q0 = 0.0f; q1 = 1.0f; q2 = 0.0f; q3 = 0.0f;
+  } else {
+    q0 = 0.5f * s;
+    q1 =  ay / s;
+    q2 = -ax / s;
+    q3 = 0.0f;                //gravity does not observe yaw; heading starts at 0, as it does today
+  }
+  return true;
 }
 
 void calibrateAttitude() {
@@ -1061,7 +1126,8 @@ void getDesState() {
   thro_des = throttleCurve(constrain((float)(channel_1_pwm - 1000.0)/1000.0, 0.0f, 1.0f)); //BF-style mid/expo curve + scale limit
   roll_des = (channel_2_pwm - 1500.0)/500.0; //Between -1 and 1
   pitch_des = (channel_3_pwm - 1500.0)/500.0; //Between -1 and 1
-  yaw_des = (channel_4_pwm - 1500.0)/500.0; //Between -1 and 1
+  //Stick sense goes on the command, not on channel_4_pwm, which MSP_RC reports as received
+  yaw_des = yaw_control_sign * (channel_4_pwm - 1500.0)/500.0; //Between -1 and 1
   roll_passthru = roll_des/2.0; //Between -0.5 and 0.5
   pitch_passthru = pitch_des/2.0; //Between -0.5 and 0.5
   yaw_passthru = yaw_des/2.0; //Between -0.5 and 0.5

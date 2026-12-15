@@ -75,7 +75,13 @@ extern "C" void taskFlight(timeUs_t currentTimeUs) {
     armedStatus();
 
     // Get vehicle state
+    const bool gyroCalPending = !gyroCalibrated;   // getIMUdata() runs the wait-for-still gyro cal
     getIMUdata();
+    // When that cal completes, start the attitude from measured gravity. The accel arguments must
+    // match the Madgwick() call below (see seedAttitudeFromAccel()).
+    if (gyroCalPending && gyroCalibrated && !attitudeSeeded) {
+        attitudeSeeded = seedAttitudeFromAccel(-AccX, AccY, AccZ);
+    }
     Madgwick(GyroX, -GyroY, -GyroZ, -AccX, AccY, AccZ, MagY, -MagX, MagZ, dt);
 
     // Compute desired state

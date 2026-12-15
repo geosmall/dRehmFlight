@@ -106,6 +106,17 @@ static void cmd_status(int argc, char** argv) {
                   armedFly ? "YES" : "NO", loopHz, averageSystemLoadPercent);
     // Active (boot-latched) structure — may differ from 'controller' until save + reboot
     Serial.printf("Controller: %s\n", useCascade ? "controlANGLE2 (cascade)" : "controlANGLE");
+    // Estimated tilt, the arm gate's verdict, and how the estimate was started
+    Serial.print("Tilt: roll ");
+    Serial.print(roll_IMU, 1);
+    Serial.print(" deg  pitch ");
+    Serial.print(pitch_IMU, 1);
+    Serial.print(" deg  arm gate: ");
+    Serial.print(isUpright() ? "UPRIGHT" : "BLOCKED");
+    Serial.print(" (limit ");
+    Serial.print(ARM_TILT_MAX_DEG, 0);
+    Serial.print(" deg)  init: ");
+    Serial.println(attitudeSeeded ? "ACCEL-SEEDED" : "level-assumed");
 }
 
 //========================================================================================================================//
@@ -157,6 +168,8 @@ static const ParamEntry paramTable[] = {
     // Mixer
     {"yaw_motors_reversed", &yaw_motors_reversed, 0, 1,   "Mixer"},
     {"motor_idle",     &motor_idle,         0, 0.2, "Mixer"},
+    // RC stick sense, not the mixer's yaw sign above; takes effect after save + reboot.
+    {"yaw_control_reversed", &yaw_control_reversed, 0, 1, "RC"},
     // Board alignment (Betaflight align_board_*): per-airframe FC mounting, degrees.
     // Applied on top of the per-target chip alignment; takes effect after save + reboot.
     {"align_board_roll",  &board_align_roll_degrees,  -180, 360, "Board"},
