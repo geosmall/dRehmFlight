@@ -526,7 +526,10 @@ void getIMUdata() {
    * the readings. The filter parameters B_gyro and B_accel are set to be good for a 2kHz loop rate. Finally,
    * the constant errors found in calculate_IMU_error() on startup are subtracted from the accelerometer and gyro readings.
    */
-  int16_t AcX,AcY,AcZ,GyX,GyY,GyZ,MgX,MgY,MgZ;
+  //MgX..Z are written only by getMotion9() on a 9-axis IMU. On a 6-axis IMU they stay 0, so
+  //with MagError* at 0 MagX..Z are 0 and Madgwick() takes its 6-DOF path.
+  int16_t AcX,AcY,AcZ,GyX,GyY,GyZ;
+  int16_t MgX = 0, MgY = 0, MgZ = 0;
 
   #if defined USE_MPU9250_SPI
     imu.getMotion9(&AcX, &AcY, &AcZ, &GyX, &GyY, &GyZ, &MgX, &MgY, &MgZ);
