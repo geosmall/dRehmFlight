@@ -313,20 +313,30 @@ static void applyIniFromBuffer(const uint8_t *buf, uint32_t size) {
     }
 }
 
-// Format all parameters as INI text into buffer.
-// Returns number of bytes written (not including null terminator).
+// Append one formatted line at buf[*used]; false if it does not fit (with its terminator).
+static bool iniAppend(char *buf, uint32_t buf_size, uint32_t *used, const char *fmt,
+                      const char *key, float f, const char *s) {
+    uint32_t room = buf_size - *used;
+    int n = s ? snprintf_(buf + *used, room, fmt, key, s)
+              : snprintf_(buf + *used, room, fmt, key, f);
+    if (n < 0 || (uint32_t)n >= room) return false;
+    *used += (uint32_t)n;
+    return true;
+}
+
+// Format all parameters as INI text into buffer. Returns the byte count (no terminator), or
+// 0 if any line does not fit: a partial INI would save without error and drop every param
+// past the cut, motor_output_reordering first, since it is the last line.
 static uint32_t formatIniText(char *buf, uint32_t buf_size) {
-    char *p = buf;
-    char *end = buf + buf_size - 1;  // leave room for null
-    p += sprintf_(p, "[pid]\n");
-    for (int i = 0; i < PARAM_COUNT && p < end - 40; i++) {
-        p += sprintf_(p, "%s=%f\n", paramTable[i].name, *paramTable[i].ptr);
+    uint32_t used = 0;
+    if (!iniAppend(buf, buf_size, &used, "%s\n", "[pid]", 0.0f, nullptr)) return 0;
+    for (int i = 0; i < PARAM_COUNT; i++) {
+        if (!iniAppend(buf, buf_size, &used, "%s=%f\n", paramTable[i].name,
+                       *paramTable[i].ptr, nullptr)) return 0;
     }
-    if (p < end - 60) {  // motor_output_reordering (CSV array param, not in paramTable)
-        char b[48]; motorReorderToStr(b);
-        p += sprintf_(p, "%s=%s\n", MOTOR_REORDER_KEY, b);
-    }
-    return (uint32_t)(p - buf);
+    char b[48]; motorReorderToStr(b);  // CSV array param, not in paramTable
+    if (!iniAppend(buf, buf_size, &used, "%s=%s\n", MOTOR_REORDER_KEY, 0.0f, b)) return 0;
+    return used;
 }
 
 #ifdef USE_CONFIG_FLASH
@@ -482,6 +492,15 @@ static bool ini_program(uint32_t addr, const uint8_t *data, uint32_t len) {
 // Shared append-log scan, read, and write logic
 #include <ini_flash_config.h>
 
+// One scratch buffer for every INI text round trip: loadConfig() at boot, and the
+// CLI's 'save' and 'dump'. None of them nests in another and all run in one context
+// (setup(), then TASK_SERIAL), so they share it instead of each holding their own.
+// Sized for the full table with margin (the largest INI text today is under 900 B);
+// a table that outgrows it makes 'save' refuse (formatIniText() returns 0), never
+// write a partial INI.
+#define CFG_INI_BYTES 1536
+static uint8_t cfgScratch[CFG_INI_BYTES];
+
 #endif // USE_CONFIG_FLASH
 
 // Initialize and load saved config (called from setup())
@@ -491,10 +510,9 @@ void loadConfig() {
         paramDefaults[i] = *paramTable[i].ptr;
     }
 #ifdef USE_CONFIG_FLASH
-    static uint8_t iniBuf[1024];
-    uint32_t iniSize = board_flash_ini_read(iniBuf, sizeof(iniBuf));
+    uint32_t iniSize = board_flash_ini_read(cfgScratch, sizeof(cfgScratch));
     if (iniSize > 0) {
-        applyIniFromBuffer(iniBuf, iniSize);
+        applyIniFromBuffer(cfgScratch, iniSize);
     }
 #endif
 }
@@ -661,8 +679,12 @@ static void cmd_cal(int argc, char** argv) {
 static void cmd_save(int argc, char** argv) {
     (void)argc; (void)argv;
 #ifdef USE_CONFIG_FLASH
-    static char iniBuf[1024];
-    uint32_t len = formatIniText(iniBuf, sizeof(iniBuf));
+    char *iniBuf = (char *)cfgScratch;
+    uint32_t len = formatIniText(iniBuf, sizeof(cfgScratch));
+    if (len == 0) {
+        Serial.println("Save refused: config text does not fit the INI buffer - nothing written");
+        return;
+    }
     if (board_flash_ini_write_block((const uint8_t *)iniBuf, len, 0, len, 0, 1)) {
         Serial.println("Saved to config flash");
     } else {
@@ -687,14 +709,13 @@ static void cmd_defaults(int argc, char** argv) {
 static void cmd_dump(int argc, char** argv) {
     (void)argc; (void)argv;
 #ifdef USE_CONFIG_FLASH
-    static uint8_t buf[1024];
-    uint32_t size = board_flash_ini_read(buf, sizeof(buf) - 1);
+    uint32_t size = board_flash_ini_read(cfgScratch, sizeof(cfgScratch) - 1);
     if (size == 0) {
         Serial.println("(no config stored)");
         return;
     }
-    buf[size] = '\0';
-    Serial.println((const char *)buf);
+    cfgScratch[size] = '\0';
+    Serial.println((const char *)cfgScratch);
 #else
     Serial.println("Config flash requires a UF2 bootloader build");
 #endif
