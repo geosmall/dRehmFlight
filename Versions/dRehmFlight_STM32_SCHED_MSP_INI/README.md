@@ -250,17 +250,17 @@ dRehmFlight_STM32_SCHED_MSP_INI/
 #define USE_ICM42688P     // ICM-42688-P, ICM-20602, MPU-6000 (auto-detect)
 // #define USE_MPU9250_SPI // MPU-9250/9255 (enables magnetometer)
 
-// Gyro Full Scale Range (default 1000 DPS)
+// Gyro Full Scale Range (default 2000 DPS)
 // #define GYRO_250DPS
 // #define GYRO_500DPS
-#define GYRO_1000DPS
-// #define GYRO_2000DPS
+// #define GYRO_1000DPS
+#define GYRO_2000DPS
 
-// Accelerometer Full Scale Range (default 4G)
+// Accelerometer Full Scale Range (default 16G)
 // #define ACCEL_2G
-#define ACCEL_4G
+// #define ACCEL_4G
 // #define ACCEL_8G
-// #define ACCEL_16G
+#define ACCEL_16G
 ```
 
 ## STM32 Libraries Used

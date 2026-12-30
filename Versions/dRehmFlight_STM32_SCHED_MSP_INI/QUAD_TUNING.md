@@ -44,21 +44,9 @@ All gains are adjustable at runtime via CLI `set` command and persist across reb
 
 ## Gyro/Accel FSR Selection
 
-| Vehicle | Gyro FSR | Accel FSR | Notes |
-|---------|----------|-----------|-------|
-| Air75 (75mm 1S) | `GYRO_250DPS` | `ACCEL_2G` | Defaults are fine — low authority limits rotation rates |
-| 250mm 4S | `GYRO_1000DPS` | `ACCEL_4G` | **Defaults will clip — must change** |
+The sketch defaults to `GYRO_2000DPS` and `ACCEL_16G` for every vehicle, the ranges Betaflight and INav fix. Keep them.
 
-The 250mm build can easily exceed 250 deg/s even in angle-mode corrections, and any banked turn exceeds 2G. Clipped gyro data causes the Madgwick filter to compute wrong attitude and the D-term to see artificial zero-derivative during saturation — both dangerous.
-
-Required changes for 250mm in sketch header:
-```cpp
-//#define GYRO_250DPS
-#define GYRO_1000DPS    // safe for angle mode, use GYRO_2000DPS for acro
-
-//#define ACCEL_2G
-#define ACCEL_4G        // minimum for banked flight, use ACCEL_8G for aggressive maneuvers
-```
+A 250mm build can easily exceed 250 deg/s even in angle-mode corrections, and any banked turn exceeds 2G. Clipped gyro data causes the Madgwick filter to compute wrong attitude and the D-term to see artificial zero-derivative during saturation — both dangerous.
 
 ---
 

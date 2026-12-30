@@ -60,14 +60,14 @@ Everyone that sends me pictures and videos of your flying creations! -Nick
 //Uncomment only one full scale gyro range (deg/sec)
 //#define GYRO_250DPS
 //#define GYRO_500DPS
-#define GYRO_1000DPS
-//#define GYRO_2000DPS
+//#define GYRO_1000DPS
+#define GYRO_2000DPS
 
 //Uncomment only one full scale accelerometer range (G's)
 //#define ACCEL_2G
-#define ACCEL_4G
+//#define ACCEL_4G
 //#define ACCEL_8G
-//#define ACCEL_16G
+#define ACCEL_16G
 
 
 
@@ -110,6 +110,7 @@ Everyone that sends me pictures and videos of your flying creations! -Nick
   #error "Unsupported board! Add target header for this board"
 #endif
 #include <IMU.h>           //IMU library for ICM42688P
+#include <bootloader.h>    //enterBootloader() (UF2 bootloader)
 #include <SerialRx.h>      //Serial RX library for IBus/SBUS
 #include <PWMOutputBank.h> //TimerPWM for OneShot125 motor output
 #include <BoardAlignment.h> //Chip+board rotation matrix (FLU vehicle frame)
@@ -621,6 +622,31 @@ void armedStatus() {
   }
 }
 
+//Stops here for good, before the motors are set up: reports why over USB once a second and answers
+//the CLI's "bl". The CLI itself starts after IMUinit(), and a craft without a reset button could
+//otherwise only be reflashed through its boot pad.
+static void haltForBootloader(const char* reason) {
+  uint32_t lastReport = millis();
+  char prev = 0;
+  for (;;) {
+    if (millis() - lastReport >= 1000) {
+      lastReport = millis();
+      Serial.println(reason);
+    }
+    while (Serial.available()) {
+      const char c = (char)Serial.read();
+      #ifdef BL_BOOTUF2
+      if (prev == 'b' && c == 'l') {
+        Serial.println("Entering UF2 bootloader...");
+        delay(100);
+        enterBootloader();
+      }
+      #endif
+      prev = c;
+    }
+  }
+}
+
 void IMUinit() {
   //DESCRIPTION: Initialize IMU
   /*
@@ -638,15 +664,13 @@ void IMUinit() {
 
   // Init + chip detection (Init() auto-detects chip type)
   if (imu.Init(spi_imu, BoardConfig::imu.spi.cs_pin, BoardConfig::imu.spi.freq_hz) != IMU::Result::OK) {
-    Serial.println("IMU initialization failed");
-    while(1) {}
+    haltForBootloader("IMU initialization failed");
   }
 
-  // Apply BALANCED preset (4kHz gyro, 1kHz accel, validated filters)
-  // This matches dRehmFlight's 2kHz loop with optimal filtering
+  // Apply BALANCED preset. ICM-426xx: gyro and accel at 4kHz, read once per 2kHz loop,
+  // with Betaflight's anti-alias filters. Other chips' rates: IMU.h, ApplyPreset()
   if (imu.ApplyPreset(IMU::Preset::BALANCED) != IMU::Result::OK) {
-    Serial.println("IMU preset configuration failed");
-    while(1) {}
+    haltForBootloader("IMU preset configuration failed");
   }
 
   // Override FSR with user-defined values (like Teensy setFullScaleGyroRange/setFullScaleAccelRange)
